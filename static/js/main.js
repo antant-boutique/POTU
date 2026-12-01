@@ -24,6 +24,12 @@ let customersCache = [];
 // outstanding balance instead of zero.
 let billPriorPaid = 0;
 
+// The existing invoice this checkout will UPDATE ({id, name, phone}), or null
+// for a new bill. Deliberately not a hidden form input: form.reset() does not
+// clear hidden inputs, so a stale invoice number used to survive into the next
+// customer's bill and overwrite the previous customer's invoice.
+let billEditing = null;
+
 // In-memory copy of the dues list so the sort filter can re-render without refetching.
 let duesCache = [];
 
@@ -148,7 +154,13 @@ function switchTab(event, tabId) {
     if (tabId === 'dues') loadDues();
     // Entering the billing tab is a fresh sale by default; drop any carried-over
     // prior-paid amount. prefillDueSlipsPayment() sets it again after switching.
-    if (tabId === 'billing') { billPriorPaid = 0; recalcBillTotal(); }
+    // Opening Billing from the menu while a due payment is still loaded means
+    // that payment was abandoned: start clean so its invoice can't be reused.
+    // (prefillDueSlipsPayment switches tab first, then loads its invoice.)
+    if (tabId === 'billing') {
+        if (billEditing) resetBillingForm();
+        else { billPriorPaid = 0; recalcBillTotal(); }
+    }
 }
 
 // ----------------- SYNCHRONIZE CACHES -----------------
@@ -1070,9 +1082,63 @@ async function saveGreetingSettings() {
     }
 }
 
+function phoneKey(phone) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    return digits ? digits.slice(-10) : String(phone || '').trim().toLowerCase();
+}
+
+// Point the checkout at an existing invoice (or null = new bill) and show it.
+function setBillEditing(editing) {
+    billEditing = editing;
+    const banner = document.getElementById('billEditingBanner');
+    if (!banner) return; // older cached index.html
+    banner.style.display = editing ? '' : 'none';
+    document.getElementById('billEditingText').innerText = editing
+        ? `Updating existing invoice ${editing.id} of ${editing.name}. This is not a new bill.` : '';
+}
+
+// Back to a blank form for a brand-new bill.
+function resetBillingForm() {
+    setBillEditing(null);
+    document.getElementById('billingForm').reset();
+    document.getElementById('billDiscount').disabled = true;
+    document.getElementById('billPaidAmount').disabled = false;
+    document.querySelector('#billCartTable tbody').innerHTML = `
+        <tr>
+            <td class="autocomplete-td">
+                <input type="text" name="models[]" placeholder="Search product model code..." onfocus="showProductSuggestions(this)" oninput="filterProductSuggestions(this)" required>
+                <div class="autocomplete-suggestions"></div>
+            </td>
+            <td><input type="number" name="quantities[]" value="1" min="1" oninput="recalcBillTotal()" required></td>
+            <td><input type="number" class="row-rate" readonly value="0.00"></td>
+            <td><input type="number" class="row-amount" readonly value="0.00"></td>
+            <td><button type="button" class="btn btn-icon btn-danger" onclick="removeRow(this); recalcBillTotal();"><i class="fa-solid fa-trash"></i></button></td>
+        </tr>
+    `;
+    document.getElementById('checkoutWalletBadge').style.display = 'none';
+    document.getElementById('checkoutWalletBal').innerText = 'Rs. 0.00';
+    billPriorPaid = 0;
+    recalcBillTotal();
+}
+
 async function submitBilling(event) {
     event.preventDefault();
     const form = event.target;
+
+    let confirmReplace = false;
+    if (billEditing) {
+        const contact = document.getElementById('billContact').value;
+        const name = document.getElementById('billName').value;
+        if (billEditing.phone && phoneKey(contact) !== phoneKey(billEditing.phone)) {
+            if (!confirm(`This form was loaded from invoice ${billEditing.id} of ${billEditing.name}, but the customer is now ${name}.\n\nOK = create a NEW bill for ${name} (invoice ${billEditing.id} stays untouched).\nCancel = go back.`)) return;
+            setBillEditing(null);
+            billPriorPaid = 0;
+            recalcBillTotal();
+        } else {
+            if (!confirm(`UPDATE existing invoice ${billEditing.id} of ${billEditing.name}?\n\nFor a new purchase press Cancel, then "Start new bill".`)) return;
+            confirmReplace = true;
+        }
+    }
     
     const data = {
         customerName: document.getElementById('billName').value,
@@ -1089,7 +1155,8 @@ async function submitBilling(event) {
         cash: form.querySelector('input[name="cash"]').checked ? 'on' : 'off',
         printInvoice: document.getElementById('billPrintInvoice').checked ? 'on' : 'off',
         includeGreeting: document.getElementById('billIncludeGreeting').checked ? 'on' : 'off',
-        INVCno: document.getElementById('billInvcNo').value
+        INVCno: billEditing ? billEditing.id : '',
+        confirmReplace: confirmReplace ? 'on' : 'off'
     };
 
     form.querySelectorAll('#billCartTable tbody tr').forEach(row => {
@@ -1107,25 +1174,8 @@ async function submitBilling(event) {
         const result = await response.json();
 
         if (result.status === 'success') {
-            form.reset();
-            // Maintain single cart row
-            document.querySelector('#billCartTable tbody').innerHTML = `
-                <tr>
-                    <td class="autocomplete-td">
-                        <input type="text" name="models[]" placeholder="Search product model code..." onfocus="showProductSuggestions(this)" oninput="filterProductSuggestions(this)" required>
-                        <div class="autocomplete-suggestions"></div>
-                    </td>
-                    <td><input type="number" name="quantities[]" value="1" min="1" oninput="recalcBillTotal()" required></td>
-                    <td><input type="number" class="row-rate" readonly value="0.00"></td>
-                    <td><input type="number" class="row-amount" readonly value="0.00"></td>
-                    <td><button type="button" class="btn btn-icon btn-danger" onclick="removeRow(this); recalcBillTotal();"><i class="fa-solid fa-trash"></i></button></td>
-                </tr>
-            `;
-            document.getElementById('checkoutWalletBadge').style.display = 'none';
-            document.getElementById('checkoutWalletBal').innerText = 'Rs. 0.00';
-            billPriorPaid = 0;
-            recalcBillTotal();
-            
+            resetBillingForm();
+
             // Show the printable receipt built from the checkout result plus
             // the customer details captured before the form was reset. The
             // greeting itself isn't round-tripped through the backend — it's
@@ -1793,12 +1843,13 @@ function prefillDueSlipsPayment(invoiceId) {
             const due = data.dues.find(d => d.invoice_id === invoiceId);
             if (due) {
                 switchTab(null, 'billing');
+                resetBillingForm(); // nothing from a half-entered bill may leak in
 
                 // Prefill fields
                 document.getElementById('billContact').value = due.contact;
                 document.getElementById('billName').value = due.name;
                 document.getElementById('billAddress').value = due.address;
-                document.getElementById('billInvcNo').value = due.invoice_id;
+                setBillEditing({ id: due.invoice_id, name: due.name, phone: due.contact });
                 
                 // Load cart items
                 const tbody = document.querySelector('#billCartTable tbody');

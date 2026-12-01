@@ -352,6 +352,10 @@
                                 <p>Perform invoice checks, calculate discounts, and trigger print jobs.</p>
                             </div>
                             <form id="billingForm" onsubmit="submitBilling(event)">
+                                <div id="billEditingBanner" style="display: none; margin-bottom: 14px; padding: 10px 14px; border: 2px solid #c1121f; border-radius: 8px; background: #fdecea; color: #7a0c14; font-weight: 600;">
+                                    <span id="billEditingText"></span>
+                                    <button type="button" class="btn btn-secondary btn-sm" onclick="resetBillingForm()">Start new bill</button>
+                                </div>
                                 <div class="customer-lookup-area">
                                     <div class="form-group search-group autocomplete-td">
                                         <label>Customer Contact (Phone)</label>
@@ -469,7 +473,6 @@
                                     </div>
                                 </div>
 
-                                <input type="hidden" name="INVCno" id="billInvcNo" value="">
                                 <button type="submit" class="btn btn-success btn-block btn-lg"><i class="fa-solid fa-basket-shopping"></i> Finalize Bill & Generate Invoice</button>
                             </form>
                         </div>
@@ -714,7 +717,7 @@
     </div>
 
     <!-- Script references -->
-    <script src="static/js/main.js"></script>
+    <script src="static/js/main.js?v=20261201"></script>
 </body>
 </html>
 
